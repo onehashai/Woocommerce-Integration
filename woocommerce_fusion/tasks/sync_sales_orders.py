@@ -5,6 +5,7 @@ from typing import Dict, Optional
 import frappe
 from erpnext.selling.doctype.sales_order.sales_order import SalesOrder
 from frappe import _
+from frappe.contacts.doctype.address.address import get_address_display
 from frappe.utils import get_datetime
 from frappe.utils.data import cstr, now
 
@@ -659,15 +660,20 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 		finally:
 			self.customer = customer
 
-		self.create_or_update_address(wc_order)
+		primary_address_name = self.create_or_update_address(wc_order)
 		contact = create_contact(raw_billing_data, self.customer)
 		self.customer.reload()
-		self.customer.customer_primary_contact = contact.name
-		try:
-			self.customer.save(ignore_permissions=True)
-		except Exception:
-			error_message = f"{frappe.get_traceback()}\n\nCustomer Data{str(customer.as_dict())}"
-			frappe.log_error("WooCommerce Error", error_message)
+		if primary_address_name:
+			self.customer.customer_primary_address = primary_address_name
+			self.customer.primary_address = get_address_display(primary_address_name)
+		if contact:
+			self.customer.customer_primary_contact = contact.name
+		if primary_address_name or contact:
+			try:
+				self.customer.save(ignore_permissions=True)
+			except Exception:
+				error_message = f"{frappe.get_traceback()}\n\nCustomer Data{str(customer.as_dict())}"
+				frappe.log_error("WooCommerce Error", error_message)
 
 		return customer.name
 
@@ -872,6 +878,8 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 
 		raw_billing_data = json.loads(wc_order.billing)
 		raw_shipping_data = json.loads(wc_order.shipping)
+		if not any(raw_shipping_data.get(key) for key in ("address_1", "city", "postcode", "country")):
+			raw_shipping_data = raw_billing_data
 
 		address_keys_to_compare = [
 			"first_name",
@@ -893,17 +901,17 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 			# Use one address for both billing and shipping
 			address = existing_billing_address or existing_shipping_address
 			if address:
-				self.update_address(
+				primary_address_name = self.update_address(
 					address.name, raw_billing_data, self.customer, is_primary_address=1, is_shipping_address=1
 				)
 			else:
-				self.create_address(
+				primary_address_name = self.create_address(
 					raw_billing_data, self.customer, "Billing", is_primary_address=1, is_shipping_address=1
 				)
 		else:
 			# Handle billing address
 			if existing_billing_address:
-				self.update_address(
+				primary_address_name = self.update_address(
 					existing_billing_address.name,
 					raw_billing_data,
 					self.customer,
@@ -911,7 +919,7 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 					is_shipping_address=0,
 				)
 			else:
-				self.create_address(
+				primary_address_name = self.create_address(
 					raw_billing_data, self.customer, "Billing", is_primary_address=1, is_shipping_address=0
 				)
 
@@ -928,6 +936,8 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 				self.create_address(
 					raw_shipping_data, self.customer, "Shipping", is_primary_address=0, is_shipping_address=1
 				)
+
+		return primary_address_name
 
 	def create_address(
 		self, raw_data: Dict, customer, address_type, is_primary_address=0, is_shipping_address=0
@@ -1001,7 +1011,7 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 		address.flags.ignore_permissions = True
 		address.save(ignore_permissions=True)
 
-		customer_primary_address = address.name
+		return address.name
 
 	def update_address(
 		self, address_name, raw_data: Dict, customer, is_primary_address=0, is_shipping_address=0
@@ -1075,7 +1085,7 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 		address.flags.ignore_permissions = True
 		address.save(ignore_permissions=True)
 
-		customer_primary_address = address.name
+		return address.name
 
 
 def get_list_of_wc_orders(
@@ -1135,11 +1145,33 @@ def rename_address(address, customer):
 
 
 def create_contact(data, customer):
-	email = data.get("email", None)
-	phone = data.get("phone", None)
+	email = (data.get("email") or "").strip()
+	phone = (data.get("phone") or "").strip()
 
 	if not email and not phone:
-		return
+		return None
+
+	linked_contacts = frappe.get_all(
+		"Contact",
+		filters=[
+			["Dynamic Link", "link_doctype", "=", "Customer"],
+			["Dynamic Link", "link_name", "=", customer.name],
+		],
+		fields=["name"],
+		distinct=True,
+	)
+	for linked_contact in linked_contacts:
+		contact = frappe.get_doc("Contact", linked_contact.name)
+		if email and any(
+			(email_row.email_id or "").strip().lower() == email.lower()
+			for email_row in contact.email_ids
+		):
+			return contact
+		if not email and phone and any(
+			(phone_row.phone or "").strip() == phone
+			for phone_row in contact.phone_nos
+		):
+			return contact
 
 	contact = frappe.new_doc("Contact")
 	contact.first_name = data.get("first_name")
