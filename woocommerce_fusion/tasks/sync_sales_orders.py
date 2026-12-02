@@ -204,7 +204,18 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 			self.create_sales_order(self.woocommerce_order)
 		elif self.sales_order and self.woocommerce_order:
 			# both exist, check sync hash
+			wc_server = frappe.get_cached_doc(
+				"WooCommerce Server", self.sales_order.woocommerce_server
+			)
 			if (
+				not wc_server.enable_so_status_sync
+				and WC_ORDER_STATUS_MAPPING.get(self.sales_order.woocommerce_status)
+				!= self.woocommerce_order.status
+			):
+				# The website owns order status when outbound status sync is disabled.
+				# A later unrelated Sales Order edit must not restore a stale status.
+				self.update_sales_order(self.woocommerce_order, self.sales_order)
+			elif (
 				self.woocommerce_order.woocommerce_date_modified
 				!= self.sales_order.custom_woocommerce_last_sync_hash
 			):
@@ -364,16 +375,18 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 		Update the WooCommerce Order with fields from it's corresponding ERPNext Sales Order
 		"""
 		wc_order_dirty = False
+		wc_server = frappe.get_cached_doc("WooCommerce Server", sales_order.woocommerce_server)
 
-		# Update the woocommerce_status field if necessary
-		sales_order_wc_status = (
-			WC_ORDER_STATUS_MAPPING[sales_order.woocommerce_status]
-			if sales_order.woocommerce_status
-			else None
-		)
-		if sales_order_wc_status != wc_order.status:
-			wc_order.status = sales_order_wc_status
-			wc_order_dirty = True
+		# Only send order status outward when the store explicitly enables it.
+		if wc_server.enable_so_status_sync:
+			sales_order_wc_status = (
+				WC_ORDER_STATUS_MAPPING[sales_order.woocommerce_status]
+				if sales_order.woocommerce_status
+				else None
+			)
+			if sales_order_wc_status != wc_order.status:
+				wc_order.status = sales_order_wc_status
+				wc_order_dirty = True
 
 		# Get the Item WooCommerce ID's
 		for so_item in sales_order.items:
@@ -384,7 +397,6 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 			)
 
 		# Update the line_items field if necessary
-		wc_server = frappe.get_cached_doc("WooCommerce Server", wc_order.woocommerce_server)
 		if wc_server.sync_so_items_to_wc:
 			sales_order_items_changed = False
 			line_items = json.loads(wc_order.line_items)
@@ -508,7 +520,8 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 			custom_shipping_total = float(new_sales_order.custom_shipping_total or 0)
 			custom_discounted_amount = float(new_sales_order.custom_discounted_amount or 0)
 				
-			new_sales_order.custom_total_amount = grand_total + custom_cod_total + custom_shipping_total - custom_discounted_amount
+			# Keep the synced total equal to the Sales Order grand total.
+			new_sales_order.custom_total_amount = grand_total
 		except Exception as e:
 			frappe.log_error(f"Error calculating custom_total_amount for order {wc_order.id}: {str(e)}")
 			# Fallback calculation if there's any issue
@@ -771,6 +784,25 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 				).run(as_dict=True)
 
 				found_item = frappe.get_doc("Item", item_codes[0].parent) if item_codes else None
+
+				if found_item and found_item.has_variants:
+					if item.get("variation_id") not in (None, 0, "0", ""):
+						frappe.throw(
+							f"WooCommerce variation {item.get('variation_id')} maps to template Item {found_item.name}; check the item mapping."
+						)
+
+					variants = frappe.get_all(
+						"Item",
+						filters={"variant_of": found_item.name, "disabled": 0},
+						pluck="name",
+						limit_page_length=2,
+					)
+					if len(variants) != 1:
+						frappe.throw(
+							f"Template Item {found_item.name} has {len(variants)} enabled variants; choose the correct variant manually."
+						)
+
+					found_item = frappe.get_doc("Item", variants[0])
 
 			# # If we are applying a Sales Taxes and Charges Template (as opposed to Actual Tax), then we need to
 			# # determine if the item price should include tax or not

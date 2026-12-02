@@ -101,6 +101,50 @@ class TestWooCommerceSync(FrappeTestCase):
 		# Assert that the sales order need to be updated
 		mock_update_woocommerce_order.assert_called_once_with(wc_order, sales_order)
 
+	@patch.object(SynchroniseSalesOrder, "update_woocommerce_order")
+	@patch.object(SynchroniseSalesOrder, "update_sales_order")
+	def test_disabled_status_sync_pulls_website_status_even_if_so_is_newer(
+		self, mock_update_sales_order, mock_update_woocommerce_order, mock_get_wc_servers
+	):
+		mock_get_wc_servers.return_value = frappe._dict(enable_so_status_sync=0)
+		sync = SynchroniseSalesOrder()
+		sync.sales_order = frappe._dict(
+			woocommerce_server="site1.example.com",
+			woocommerce_status="Cancelled",
+			custom_woocommerce_last_sync_hash=None,
+			modified="2026-12-01 16:00:00",
+			docstatus=0,
+		)
+		sync.woocommerce_order = frappe._dict(
+			status="processing",
+			woocommerce_date_modified="2026-12-01 15:00:00",
+		)
+
+		sync.sync_wc_order_with_erpnext_order()
+
+		mock_update_sales_order.assert_called_once_with(
+			sync.woocommerce_order, sync.sales_order
+		)
+		mock_update_woocommerce_order.assert_not_called()
+
+	def test_disabled_status_sync_never_sends_stale_cancelled_status(
+		self, mock_get_wc_servers
+	):
+		mock_get_wc_servers.return_value = frappe._dict(
+			enable_so_status_sync=0, sync_so_items_to_wc=0
+		)
+		wc_order = frappe._dict(
+			status="processing", woocommerce_server="site1.example.com", save=Mock()
+		)
+		sales_order = frappe._dict(
+			woocommerce_server="site1.example.com", woocommerce_status="Cancelled", items=[]
+		)
+
+		SynchroniseSalesOrder.update_woocommerce_order(wc_order, sales_order)
+
+		self.assertEqual(wc_order.status, "processing")
+		wc_order.save.assert_not_called()
+
 	@patch.object(SynchroniseSalesOrder, "create_sales_order")
 	def test_sync_sales_order_should_create_so_if_no_so(
 		self, mock_create_sales_order, mock_get_wc_servers
