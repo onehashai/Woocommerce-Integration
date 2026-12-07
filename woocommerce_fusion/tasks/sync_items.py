@@ -397,7 +397,7 @@ class SynchroniseItem(SynchroniseWooCommerce):
 		"""
 		if (
 			item_sync_direction_enabled(item.item_woocommerce_server.woocommerce_server, "to_woocommerce")
-			item.item_woocommerce_server.woocommerce_server
+			and item.item_woocommerce_server.woocommerce_server
 			and item.item_woocommerce_server.enabled
 			and not item.item_woocommerce_server.woocommerce_id
 		):
