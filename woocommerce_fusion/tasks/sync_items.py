@@ -23,10 +23,38 @@ from woocommerce_fusion.woocommerce.woocommerce_api import (
 )
 
 
+def item_sync_direction_enabled(woocommerce_server: str, direction: str) -> bool:
+	"""Return whether the selected Item sync direction is enabled for a server."""
+	field_by_direction = {
+		"from_woocommerce": "enable_item_sync_from_woocommerce",
+		"to_woocommerce": "enable_item_sync_to_woocommerce",
+	}
+	fieldname = field_by_direction.get(direction)
+	if not fieldname or not woocommerce_server:
+		return False
+
+	wc_server = frappe.get_cached_doc("WooCommerce Server", woocommerce_server)
+	# Default to enabled for a partially migrated server to preserve prior behavior.
+	return bool(getattr(wc_server, fieldname, 1))
+
+
 def run_item_sync_from_hook(doc, method):
 	"""
 	Intended to be triggered by a Document Controller hook from Item
 	"""
+	# Preserve the old behavior below for reference, but skip the hook when
+	# all linked servers have OneHash-to-WooCommerce Item sync disabled.
+	if (
+		doc.doctype == "Item"
+		and not doc.flags.get("created_by_sync", None)
+		and len(doc.woocommerce_servers) > 0
+		and not any(
+			row.enabled
+			and item_sync_direction_enabled(row.woocommerce_server, "to_woocommerce")
+			for row in doc.woocommerce_servers
+		)
+	):
+		return
 	if (
 		doc.doctype == "Item"
 		and not doc.flags.get("created_by_sync", None)
@@ -117,6 +145,8 @@ def sync_woocommerce_products_modified_since(date_time_from=None):
 
 	wc_products = get_list_of_wc_products(date_time_from=date_time_from)
 	for wc_product in wc_products:
+		if not item_sync_direction_enabled(wc_product.woocommerce_server, "from_woocommerce"):
+			continue
 		try:
 			run_item_sync(woocommerce_product=wc_product, enqueue=True)
 		# Skip items with errors, as these exceptions will be logged
@@ -266,6 +296,10 @@ class SynchroniseItem(SynchroniseWooCommerce):
 		"""
 		Update the ERPNext Item with fields from it's corresponding WooCommerce Product
 		"""
+		# Keep the existing update implementation; this guard only controls its direction.
+		if not item_sync_direction_enabled(woocommerce_product.woocommerce_server, "from_woocommerce"):
+			return
+
 		item_dirty = False
 		if item.item.item_name != woocommerce_product.woocommerce_name:
 			item.item.item_name = woocommerce_product.woocommerce_name
@@ -293,6 +327,10 @@ class SynchroniseItem(SynchroniseWooCommerce):
 		"""
 		Update the WooCommerce Product with fields from it's corresponding ERPNext Item
 		"""
+		# Keep the existing update implementation; this guard only controls its direction.
+		if not item_sync_direction_enabled(item.item_woocommerce_server.woocommerce_server, "to_woocommerce"):
+			return
+
 		wc_product_dirty = False
 
 		# Update properties
@@ -315,6 +353,7 @@ class SynchroniseItem(SynchroniseWooCommerce):
 		Create the WooCommerce Product with fields from it's corresponding ERPNext Item
 		"""
 		if (
+			item_sync_direction_enabled(item.item_woocommerce_server.woocommerce_server, "to_woocommerce")
 			item.item_woocommerce_server.woocommerce_server
 			and item.item_woocommerce_server.enabled
 			and not item.item_woocommerce_server.woocommerce_id
@@ -385,6 +424,10 @@ class SynchroniseItem(SynchroniseWooCommerce):
 		"""
 		Create an ERPNext Item from the given WooCommerce Product
 		"""
+		# Keep the existing create implementation; this guard only controls its direction.
+		if not item_sync_direction_enabled(wc_product.woocommerce_server, "from_woocommerce"):
+			return
+
 		wc_server = frappe.get_cached_doc("WooCommerce Server", wc_product.woocommerce_server)
 
 		# Create Item

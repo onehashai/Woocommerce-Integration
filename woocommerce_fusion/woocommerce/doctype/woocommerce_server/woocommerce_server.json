@@ -59,6 +59,8 @@
   "tab_items",
   "item_section",
   "name_by",
+  "enable_item_sync_from_woocommerce",
+  "enable_item_sync_to_woocommerce",
   "enable_image_sync",
   "item_stock_section",
   "enable_stock_level_synchronisation",
@@ -483,6 +485,20 @@
    "depends_on": "eval: doc.enable_so_status_sync",
    "fieldname": "enable_so_status_sync_warning_html",
    "fieldtype": "HTML"
+  },
+  {
+   "default": "1",
+   "description": "When enabled, new and modified WooCommerce products can create or update their linked Items in OneHash.",
+   "fieldname": "enable_item_sync_from_woocommerce",
+   "fieldtype": "Check",
+   "label": "Sync Item Details from WooCommerce to OneHash"
+  },
+  {
+   "default": "1",
+   "description": "When enabled, Item changes in OneHash can create or update linked products in WooCommerce.",
+   "fieldname": "enable_item_sync_to_woocommerce",
+   "fieldtype": "Check",
+   "label": "Sync Item Details from OneHash to WooCommerce"
   },
   {
    "default": "0",
