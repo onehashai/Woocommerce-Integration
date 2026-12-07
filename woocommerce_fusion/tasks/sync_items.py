@@ -234,38 +234,81 @@ class SynchroniseItem(SynchroniseWooCommerce):
 
 	def get_erpnext_item(self):
 		"""
-		Get erpnext item for a WooCommerce Product
+		Get the ERPNext Item that matches the WooCommerce product structure.
+		Simple products map to standalone Items, variable products to templates,
+		and variations to variant Items.
 		"""
 		if not all(
 			[self.woocommerce_product.woocommerce_server, self.woocommerce_product.woocommerce_id]
 		):
 			raise ValueError("Both woocommerce_server and woocommerce_id required")
 
-		iws = frappe.qb.DocType("Item WooCommerce Server")
-		itm = frappe.qb.DocType("Item")
+		product_type = (self.woocommerce_product.type or "").lower()
+		if product_type not in ("simple", "variable", "variation"):
+			raise ValueError(
+				f"Unsupported WooCommerce product type '{product_type}' for product "
+				f"{self.woocommerce_product.woocommerce_id}"
+			)
 
-		and_conditions = [
-			iws.woocommerce_server == self.woocommerce_product.woocommerce_server,
-			iws.woocommerce_id == self.woocommerce_product.woocommerce_id,
-		]
+		# Keep the previous first-match lookup here for reference. It could choose a
+		# template or unrelated variant when several Items shared a WooCommerce ID.
+		# iws = frappe.qb.DocType("Item WooCommerce Server")
+		# itm = frappe.qb.DocType("Item")
+		# item_codes = (
+		# 	frappe.qb.from_(iws)
+		# 	.join(itm)
+		# 	.on(iws.parent == itm.name)
+		# 	.where(
+		# 		(iws.woocommerce_server == self.woocommerce_product.woocommerce_server)
+		# 		& (iws.woocommerce_id == self.woocommerce_product.woocommerce_id)
+		# 	)
+		# 	.select(iws.parent, iws.name)
+		# 	.limit(1)
+		# ).run(as_dict=True)
+		# found_item = frappe.get_doc("Item", item_codes[0].parent) if item_codes else None
 
-		item_codes = (
-			frappe.qb.from_(iws)
-			.join(itm)
-			.on(iws.parent == itm.name)
-			.where(Criterion.all(and_conditions))
-			.select(iws.parent, iws.name)
-			.limit(1)
-		).run(as_dict=True)
+		mappings = frappe.get_all(
+			"Item WooCommerce Server",
+			filters={
+				"woocommerce_server": self.woocommerce_product.woocommerce_server,
+				"woocommerce_id": str(self.woocommerce_product.woocommerce_id),
+				"enabled": 1,
+			},
+			fields=["name", "parent"],
+			order_by="creation asc",
+		)
 
-		found_item = frappe.get_doc("Item", item_codes[0].parent) if item_codes else None
-		if found_item:
+		matching_items = []
+		for mapping in mappings:
+			if not frappe.db.exists("Item", mapping.parent):
+				continue
+			item_doc = frappe.get_doc("Item", mapping.parent)
+			if item_doc.disabled:
+				continue
+
+			is_template = bool(item_doc.has_variants)
+			is_variant = bool(item_doc.variant_of)
+			if product_type == "simple" and not is_template and not is_variant:
+				matching_items.append((item_doc, mapping.name))
+			elif product_type == "variable" and is_template and not is_variant:
+				matching_items.append((item_doc, mapping.name))
+			elif product_type == "variation" and is_variant and not is_template:
+				matching_items.append((item_doc, mapping.name))
+
+		if matching_items:
+			found_item, mapping_name = matching_items[0]
 			self.item = ERPNextItemToSync(
 				item=found_item,
 				item_woocommerce_server_idx=next(
-					server.idx for server in found_item.woocommerce_servers if server.name == item_codes[0].name
+					row.idx for row in found_item.woocommerce_servers if row.name == mapping_name
 				),
 			)
+			return
+
+		# Preserve existing Items and their transaction history. Create a new,
+		# correctly typed mapping with a distinct item code when the old mapping is
+		# structurally incompatible with the WooCommerce product.
+		self.create_item(self.woocommerce_product, force_unique_item_code=True)
 
 	def sync_wc_product_with_erpnext_item(self):
 		"""
@@ -420,7 +463,9 @@ class SynchroniseItem(SynchroniseWooCommerce):
 
 			self.set_sync_hash()
 
-	def create_item(self, wc_product: WooCommerceProduct) -> None:
+	def create_item(
+		self, wc_product: WooCommerceProduct, force_unique_item_code: bool = False
+	) -> None:
 		"""
 		Create an ERPNext Item from the given WooCommerce Product
 		"""
@@ -457,11 +502,25 @@ class SynchroniseItem(SynchroniseWooCommerce):
 			)
 			item.variant_of = parent_item.item_code
 
-		item.item_code = (
+		# Keep the normal item-code selection for reference.
+		# item.item_code = (
+		# 	wc_product.sku
+		# 	if wc_server.name_by == "Product SKU" and wc_product.sku
+		# 	else str(wc_product.woocommerce_id)
+		# )
+		base_item_code = (
 			wc_product.sku
 			if wc_server.name_by == "Product SKU" and wc_product.sku
 			else str(wc_product.woocommerce_id)
 		)
+		item.item_code = base_item_code
+		if force_unique_item_code and frappe.db.exists("Item", item.item_code):
+			suffix = "WC-" + wc_product.type.upper()
+			item.item_code = f"{base_item_code}-{suffix}"
+			suffix_number = 2
+			while frappe.db.exists("Item", item.item_code):
+				item.item_code = f"{base_item_code}-{suffix}-{suffix_number}"
+				suffix_number = suffix_number + 1
 		item.stock_uom = wc_server.uom or _("Nos")
 		item.item_group = wc_server.item_group
 		item.item_name = wc_product.woocommerce_name

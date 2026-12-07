@@ -774,41 +774,67 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 			if woocomm_item_id == 0:
 				found_item = create_placeholder_item(new_sales_order)
 			else:
-				iws = frappe.qb.DocType("Item WooCommerce Server")
-				itm = frappe.qb.DocType("Item")
-				item_codes = (
-					frappe.qb.from_(iws)
-					.join(itm)
-					.on(iws.parent == itm.name)
-					.where(
-						(iws.woocommerce_id == cstr(woocomm_item_id))
-						& (iws.woocommerce_server == new_sales_order.woocommerce_server)
-						& (itm.disabled == 0)
-					)
-					.select(iws.parent)
-					.limit(1)
-				).run(as_dict=True)
+				# Keep the former first-match and single-variant guessing logic for reference.
+				# iws = frappe.qb.DocType("Item WooCommerce Server")
+				# itm = frappe.qb.DocType("Item")
+				# item_codes = (
+				# 	frappe.qb.from_(iws)
+				# 	.join(itm)
+				# 	.on(iws.parent == itm.name)
+				# 	.where(
+				# 		(iws.woocommerce_id == cstr(woocomm_item_id))
+				# 		& (iws.woocommerce_server == new_sales_order.woocommerce_server)
+				# 		& (itm.disabled == 0)
+				# 	)
+				# 	.select(iws.parent)
+				# 	.limit(1)
+				# ).run(as_dict=True)
+				# found_item = frappe.get_doc("Item", item_codes[0].parent) if item_codes else None
+				# if found_item and found_item.has_variants:
+				# 	variants = frappe.get_all("Item", filters={"variant_of": found_item.name, "disabled": 0}, pluck="name", limit_page_length=2)
+				# 	if len(variants) != 1:
+				# 		frappe.throw("Choose a specific WooCommerce variation; do not guess from the template.")
+				# 	found_item = frappe.get_doc("Item", variants[0])
 
-				found_item = frappe.get_doc("Item", item_codes[0].parent) if item_codes else None
+				variation_id = item.get("variation_id")
+				lookup_id = cstr(variation_id if variation_id not in (None, 0, "0", "") else item.get("product_id"))
+				mappings = frappe.get_all(
+					"Item WooCommerce Server",
+					filters={
+						"woocommerce_id": lookup_id,
+						"woocommerce_server": new_sales_order.woocommerce_server,
+						"enabled": 1,
+					},
+					fields=["parent"],
+					order_by="creation asc",
+				)
 
-				if found_item and found_item.has_variants:
-					if item.get("variation_id") not in (None, 0, "0", ""):
+				compatible_items = []
+				for mapping in mappings:
+					if not frappe.db.exists("Item", mapping.parent):
+						continue
+					candidate = frappe.get_doc("Item", mapping.parent)
+					if candidate.disabled:
+						continue
+					if variation_id not in (None, 0, "0", ""):
+						if candidate.variant_of and not candidate.has_variants:
+							compatible_items.append(candidate)
+					else:
+						if not candidate.variant_of and not candidate.has_variants:
+							compatible_items.append(candidate)
+
+				if not compatible_items:
+					if variation_id not in (None, 0, "0", ""):
 						frappe.throw(
-							f"WooCommerce variation {item.get('variation_id')} maps to template Item {found_item.name}; check the item mapping."
+							f"No enabled Item is mapped to WooCommerce variation {lookup_id} "
+							f"on {new_sales_order.woocommerce_server}. Sync or correct the variation mapping first."
 						)
-
-					variants = frappe.get_all(
-						"Item",
-						filters={"variant_of": found_item.name, "disabled": 0},
-						pluck="name",
-						limit_page_length=2,
+					frappe.throw(
+						f"WooCommerce product {lookup_id} has no enabled standalone Item mapping "
+						f"on {new_sales_order.woocommerce_server}. A variable template cannot be used as an order item."
 					)
-					if len(variants) != 1:
-						frappe.throw(
-							f"Template Item {found_item.name} has {len(variants)} enabled variants; choose the correct variant manually."
-						)
 
-					found_item = frappe.get_doc("Item", variants[0])
+				found_item = compatible_items[0]
 
 			# # If we are applying a Sales Taxes and Charges Template (as opposed to Actual Tax), then we need to
 			# # determine if the item price should include tax or not
