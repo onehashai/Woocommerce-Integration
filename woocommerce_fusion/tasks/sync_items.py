@@ -360,6 +360,10 @@ class SynchroniseItem(SynchroniseWooCommerce):
 
 		if item_dirty or fields_updated:
 			item.item.flags.created_by_sync = True
+			# A template save normally refreshes every variant. Existing variants may
+			# have submitted transactions and must keep their stock settings.
+			if item.item.has_variants and not item.item.variant_of:
+				item.item.flags.dont_update_variants = True
 			item.item.save()
 
 		self.set_sync_hash()
