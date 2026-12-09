@@ -249,6 +249,8 @@ fixtures = [
                     "Sales Order-woocommerce_server",
                     "Sales Order-woocommerce_status",
                     "Sales Order-woocommerce_payment_method",
+                    "Sales Order-woocommerce_payment_method_id",
+                    "Sales Order-woocommerce_transaction_id",
                     "Sales Order-woocommerce_shipment_tracking_html",
                     "Sales Order-woocommerce_payment_entry",
                     "Sales Order-custom_attempted_woocommerce_auto_payment_entry",
