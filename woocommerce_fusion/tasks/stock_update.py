@@ -8,14 +8,14 @@ from woocommerce_fusion.tasks.utils import APIWithRequestLogging
 def update_stock_levels_for_woocommerce_item(doc, method):
 	if not frappe.flags.in_test:
 		if doc.doctype in ("Stock Entry", "Stock Reconciliation", "Sales Invoice", "Delivery Note"):
-			# Check if there are any enabled WooCommerce Servers with stock sync enabled
-			if (
-				len(
-					frappe.get_list(
-						"WooCommerce Server", filters={"enable_sync": 1, "enable_stock_level_synchronisation": 1}
-					)
-				)
-				> 0
+			# Check settings without requiring the submitting user to read WooCommerce Server.
+			if frappe.db.exists(
+				"WooCommerce Server",
+				{
+					"enable_sync": 1,
+					"enable_stock_level_synchronisation": 1,
+					"enable_item_sync_to_woocommerce": 1,
+				},
 			):
 				if doc.doctype == "Sales Invoice":
 					if doc.update_stock == 0:
@@ -86,6 +86,7 @@ def update_stock_levels_on_woocommerce_site(item_code):
 					or not wc_server.enable_sync
 					or not wc_site.enabled
 					or not wc_server.enable_stock_level_synchronisation
+					or not wc_server.enable_item_sync_to_woocommerce
 				):
 					continue
 

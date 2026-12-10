@@ -43,12 +43,14 @@ class TestWooCommerceStockSync(FrappeTestCase):
 				woocommerce_server="woo1.example.com",
 				enable_sync=1,
 				enable_stock_level_synchronisation=1,
+				enable_item_sync_to_woocommerce=1,
 				warehouses=[frappe._dict(warehouse="Warehouse A"), frappe._dict(warehouse="Warehouse B")],
 			),
 			frappe._dict(
 				woocommerce_server="woo2.example.com",
 				enable_sync=1,
 				enable_stock_level_synchronisation=1,
+				enable_item_sync_to_woocommerce=1,
 				warehouses=[frappe._dict(warehouse="Warehouse A"), frappe._dict(warehouse="Warehouse B")],
 			),
 		]
@@ -108,6 +110,7 @@ class TestWooCommerceStockSync(FrappeTestCase):
 			woocommerce_server="woo1.example.com",
 			enable_sync=1,
 			enable_stock_level_synchronisation=1,
+			enable_item_sync_to_woocommerce=1,
 			warehouses=[frappe._dict(warehouse="Warehouse A"), frappe._dict(warehouse="Warehouse B")],
 		)
 
